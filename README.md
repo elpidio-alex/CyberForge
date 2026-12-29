@@ -29,7 +29,7 @@
 
 **CyberForge** est une application de bureau développée en Python permettant d'importer, d'analyser et de superviser des captures réseau exportées depuis **Wireshark** (format texte). L'application applique un ensemble de règles heuristiques configurables pour détecter des comportements réseau suspects (flood/DoS, scans de ports, protocoles anormaux, accès à des ports sensibles, etc.) et génère des alertes classées par niveau de criticité.
 
-Le projet a été réalisé dans le cadre du cours **CSC 242 — Algorithmique avancée & Programmation Orientée Objet**, à l'**iPNet Institute of Technology** (Lomé, Togo).
+Le projet a été réalisé dans le cadre du cours **CSC 242 — Algorithmes & Programmation Structurée avec Python II**, à l'**iPNet Institute of Technology** (Lomé, Togo).
 
 ---
 
@@ -221,8 +221,8 @@ python -m unittest discover tests
 ## Auteur
 
 **Elpidio Alexis AMOUSSOU**
-iPNet Institute of Technology — Lomé, Togo
-Cours : CSC 242 — Algorithmique avancée & Programmation Orientée Objet
+L1 Cybersécurité — iPNet Institute of Technology, Lomé, Togo
+Cours : CSC 242 — Algorithmes & Programmation Structurée avec Python II
 
 ---
 
