@@ -58,6 +58,8 @@ CyberForge/
 ├── parser.py                # Parsing des exports Wireshark (.txt)
 ├── ids.py                   # Moteur de détection d'intrusions (règles heuristiques)
 ├── history_log.py           # Journalisation des actions utilisateur
+├── config.py                # Chargement de la configuration
+├── tests/                   # Tests automatisés
 ├── config.json               # Configuration de l'application et des seuils IDS
 ├── requirements.txt          # Dépendances Python
 ├── cyberforge.db              # Base de données SQLite (générée automatiquement)
@@ -149,11 +151,13 @@ Le module `ids.py` applique cinq règles heuristiques, avec seuils configurables
 
 | Règle | Détection | Criticité |
 |---|---|---|
-| **Flood / DoS** | Volume excessif de paquets envoyés par une même IP source | Faible → Haute (selon dépassement) |
+| **Flood / DoS** | Volume excessif de paquets envoyés par une même IP source sur une fenêtre de temps (10 s par défaut) | Faible → Haute (selon dépassement) |
 | **Scan de ports** | Une IP source contacte un nombre anormal de ports distincts sur une même IP destination | Moyenne / Haute |
 | **Paquets volumineux** | Taille de paquet dépassant le seuil configuré | Faible |
 | **Protocoles suspects** | Volume élevé de trafic ICMP, ARP ou DNS depuis une même IP | Moyenne |
 | **Ports sensibles** | Tentatives répétées vers des ports critiques (SSH, RDP, MySQL, etc.) | Haute |
+
+Les ports sont lus dans la colonne `Info` de Wireshark (`40000 → 22 [SYN]`). Seules les ouvertures de connexion comptent pour les scans et les ports sensibles, pas les réponses des serveurs. Limite : les lignes de protocoles applicatifs (HTTP, TLS…) n'affichent pas leurs ports, donc seules les lignes TCP/UDP alimentent ces deux règles.
 
 Chaque alerte générée contient : type, criticité, IP source/destination, description et horodatage, puis est persistée en base pour consultation ultérieure.
 
@@ -189,10 +193,11 @@ Le fichier `config.json` centralise l'ensemble des paramètres ajustables :
 {
   "ids": {
     "seuil_paquets_par_ip": 500,
+    "fenetre_flood_secondes": 10,
     "seuil_ports_scannes": 20,
     "seuil_taille_paquet": 9000,
     "protocoles_suspects": ["ICMP", "ARP", "DNS"],
-    "ports_sensibles": [22, 23, 80, 443, 3306, 3389, 8080]
+    "ports_sensibles": [21, 22, 23, 445, 3306, 3389]
   },
   "parser": {
     "encodage": "utf-8",
@@ -205,6 +210,14 @@ Ces seuils peuvent être ajustés sans modifier le code source, afin d'adapter l
 
 ---
 
+## Tests
+
+```bash
+python -m unittest discover tests
+```
+
+---
+
 ## Auteur
 
 **Elpidio Alexis AMOUSSOU**
@@ -214,4 +227,3 @@ Cours : CSC 242 — Algorithmique avancée & Programmation Orientée Objet
 ---
 
 *CyberForge est un projet académique développé à des fins pédagogiques dans le cadre de l'apprentissage de la programmation orientée objet et des concepts fondamentaux de la cybersécurité réseau.*
-```
