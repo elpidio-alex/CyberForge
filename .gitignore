@@ -21,8 +21,9 @@ ENV/
 *.sqlite
 *.sqlite3
 
-# --- Config / secrets ---
-config.json
+# --- Secrets ---
+# config.json est versionné : l'application en a besoin et il ne
+# contient aucun secret.
 .env
 *.key
 *.pem
