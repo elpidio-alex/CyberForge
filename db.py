@@ -4,20 +4,19 @@ Crée le schéma, fournit les fonctions d'insertion et de requête.
 """
 
 import sqlite3
-import json
 from datetime import datetime
 
-# Chargement de la config
-with open("config.json", "r") as f:
-    CONFIG = json.load(f)
+from config import BASE_DIR, CONFIG
 
-DB_PATH = CONFIG["database"]["path"]
+DB_PATH = str(BASE_DIR / CONFIG["database"]["path"])
 
 
 def obtenir_connexion():
     """Retourne une connexion SQLite avec row_factory."""
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
+    # SQLite n'applique les clés étrangères que si on le demande
+    conn.execute("PRAGMA foreign_keys = ON")
     return conn
 
 
@@ -110,6 +109,10 @@ def initialiser_bd():
         )
     """)
 
+    # Sans index, chaque ouverture de capture relit toute la table
+    for table in ("paquets", "flux", "alertes"):
+        cur.execute(f"CREATE INDEX IF NOT EXISTS idx_{table}_capture ON {table}(capture_id)")
+
     conn.commit()
     conn.close()
 
@@ -136,6 +139,30 @@ def obtenir_utilisateur_par_email(email):
     user = cur.fetchone()
     conn.close()
     return user
+
+
+def obtenir_utilisateur_par_id(user_id):
+    """Retourne un utilisateur par son identifiant."""
+    conn = obtenir_connexion()
+    user = conn.execute("SELECT * FROM utilisateurs WHERE id = ?", (user_id,)).fetchone()
+    conn.close()
+    return user
+
+
+def supprimer_utilisateur(user_id):
+    """Supprime un compte et toutes ses données, en une seule transaction."""
+    conn = obtenir_connexion()
+    try:
+        with conn:
+            for table in ("alertes", "flux", "paquets"):
+                conn.execute(
+                    f"DELETE FROM {table} WHERE capture_id IN "
+                    "(SELECT id FROM captures WHERE utilisateur_id = ?)", (user_id,))
+            conn.execute("DELETE FROM captures WHERE utilisateur_id = ?", (user_id,))
+            conn.execute("DELETE FROM historique WHERE utilisateur_id = ?", (user_id,))
+            conn.execute("DELETE FROM utilisateurs WHERE id = ?", (user_id,))
+    finally:
+        conn.close()
 
 
 def mettre_a_jour_utilisateur(user_id, nom, prenom, email):
@@ -285,11 +312,24 @@ def obtenir_alertes(capture_id):
     cur = conn.cursor()
     cur.execute("""
         SELECT * FROM alertes WHERE capture_id = ?
-        ORDER BY criticite ASC
+        ORDER BY CASE criticite
+            WHEN 'HAUTE' THEN 0 WHEN 'MOYENNE' THEN 1 ELSE 2 END, id
     """, (capture_id,))
     alertes = cur.fetchall()
     conn.close()
     return alertes
+
+
+def compter_alertes_utilisateur(utilisateur_id):
+    """Retourne {criticité: nombre} pour toutes les captures d'un utilisateur."""
+    conn = obtenir_connexion()
+    lignes = conn.execute("""
+        SELECT a.criticite, COUNT(*) AS nb FROM alertes a
+        JOIN captures c ON c.id = a.capture_id
+        WHERE c.utilisateur_id = ? GROUP BY a.criticite
+    """, (utilisateur_id,)).fetchall()
+    conn.close()
+    return {l["criticite"]: l["nb"] for l in lignes}
 
 
 # ─── HISTORIQUE ───────────────────────────────────────────────
