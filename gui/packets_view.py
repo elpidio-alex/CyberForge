@@ -273,7 +273,6 @@ class PacketsView(tk.Frame):
 
         # ─── Style ttk pour le Treeview ───
         style = ttk.Style()
-        style.theme_use("default")
         style.configure(
             "CyberForge.Treeview",
             background=theme.get("bg_secondaire"),

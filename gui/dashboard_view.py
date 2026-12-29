@@ -16,9 +16,11 @@
 """
 
 import tkinter as tk
+from tkinter import ttk
 
 from gui.theme import (
     theme,
+    activer_molette,
     POLICE_TITRE,
     POLICE_SOUS_TITRE,
     POLICE_TEXTE,
@@ -34,7 +36,7 @@ from gui.theme import (
     obtenir_couleur_criticite
 )
 
-from db import obtenir_captures_utilisateur, obtenir_alertes, supprimer_capture
+from db import obtenir_captures_utilisateur, compter_alertes_utilisateur, supprimer_capture
 from history_log import log_suppression_capture
 
 
@@ -145,19 +147,9 @@ class DashboardView(tk.Frame):
         nb_paquets_total = sum(c["nb_paquets"] for c in self.captures)
 
         # Compter les alertes par criticité, toutes captures confondues
-        nb_alertes_haute = 0
-        nb_alertes_moyenne = 0
-        nb_alertes_faible = 0
-
-        for capture in self.captures:
-            alertes = obtenir_alertes(capture["id"])
-            for alerte in alertes:
-                if alerte["criticite"] == "HAUTE":
-                    nb_alertes_haute += 1
-                elif alerte["criticite"] == "MOYENNE":
-                    nb_alertes_moyenne += 1
-                else:
-                    nb_alertes_faible += 1
+        nb_alertes = compter_alertes_utilisateur(self.utilisateur["id"])
+        nb_alertes_haute = nb_alertes.get("HAUTE", 0)
+        nb_alertes_moyenne = nb_alertes.get("MOYENNE", 0)
 
         # ─── Rangée de cartes ───
         cadre_cartes = tk.Frame(parent, bg=theme.get("bg_principal"))
@@ -255,8 +247,21 @@ class DashboardView(tk.Frame):
             label_vide.pack(anchor="w")
             return
 
-        cadre_liste = tk.Frame(parent, bg=theme.get("bg_secondaire"))
-        cadre_liste.pack(fill="both", expand=True)
+        # Liste défilante : au-delà d'une dizaine de captures, les plus
+        # anciennes sortaient de la fenêtre
+        cadre_externe = tk.Frame(parent, bg=theme.get("bg_secondaire"))
+        cadre_externe.pack(fill="both", expand=True)
+        canvas = tk.Canvas(cadre_externe, bg=theme.get("bg_secondaire"), highlightthickness=0)
+        defilement = ttk.Scrollbar(cadre_externe, orient="vertical", command=canvas.yview)
+        canvas.configure(yscrollcommand=defilement.set)
+        defilement.pack(side="right", fill="y")
+        canvas.pack(side="left", fill="both", expand=True)
+
+        cadre_liste = tk.Frame(canvas, bg=theme.get("bg_secondaire"))
+        fenetre = canvas.create_window((0, 0), window=cadre_liste, anchor="nw")
+        cadre_liste.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.bind("<Configure>", lambda e: canvas.itemconfig(fenetre, width=e.width))
+        activer_molette(canvas)
 
         for capture in self.captures:
             self._creer_ligne_capture(cadre_liste, capture)

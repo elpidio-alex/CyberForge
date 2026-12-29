@@ -16,10 +16,10 @@
 
 import tkinter as tk
 from tkinter import messagebox
-import bcrypt
 
 from gui.theme import (
     theme,
+    activer_molette,
     POLICE_TITRE,
     POLICE_SOUS_TITRE,
     POLICE_TEXTE,
@@ -34,13 +34,14 @@ from gui.theme import (
     COULEUR_INFO,
 )
 
+from auth import modifier_profil, modifier_mot_de_passe
 from db import (
-    mettre_a_jour_utilisateur,
-    mettre_a_jour_mot_de_passe,
     obtenir_captures_utilisateur,
     obtenir_historique,
-    ajouter_historique,
+    obtenir_utilisateur_par_id,
+    supprimer_utilisateur,
 )
+from history_log import log_modification_profil, log_modification_mot_de_passe
 
 
 # ════════════════════════════════════════════════════════════════
@@ -116,10 +117,7 @@ class ProfileView(tk.Frame):
             "<Configure>",
             lambda e: canvas.itemconfig(fenetre, width=e.width)
         )
-        canvas.bind_all(
-            "<MouseWheel>",
-            lambda e: canvas.yview_scroll(int(-1 * (e.delta / 120)), "units")
-        )
+        activer_molette(canvas)
 
         # ─── En-tête ───
         cadre_entete = tk.Frame(
@@ -211,37 +209,17 @@ class ProfileView(tk.Frame):
         if not utilisateur:
             return
 
-        nom    = self._entrees_infos["nom"].get().strip()
-        prenom = self._entrees_infos["prenom"].get().strip()
-        email  = self._entrees_infos["email"].get().strip()
-
-        if not nom or not prenom or not email:
-            self._afficher_retour(
-                self.label_retour_infos,
-                "Tous les champs sont obligatoires.",
-                erreur=True
-            )
-            return
-
-        if "@" not in email or "." not in email.split("@")[-1]:
-            self._afficher_retour(
-                self.label_retour_infos,
-                "Adresse email invalide.",
-                erreur=True
-            )
-            return
-
-        mettre_a_jour_utilisateur(utilisateur["id"], nom, prenom, email)
-        ajouter_historique(
+        succes, message = modifier_profil(
             utilisateur["id"],
-            "modification",
-            "Informations personnelles mises à jour."
+            self._entrees_infos["nom"].get(),
+            self._entrees_infos["prenom"].get(),
+            self._entrees_infos["email"].get()
         )
+        if succes:
+            log_modification_profil(utilisateur["id"])
+            self.controleur.utilisateur_courant = obtenir_utilisateur_par_id(utilisateur["id"])
 
-        self._afficher_retour(
-            self.label_retour_infos,
-            "✓ Informations enregistrées avec succès."
-        )
+        self._afficher_retour(self.label_retour_infos, message, erreur=not succes)
 
     # ────────────────────────────────────────────────────────────
     # SECTION 4 — CHANGEMENT DE MOT DE PASSE
@@ -302,51 +280,19 @@ class ProfileView(tk.Frame):
         if not utilisateur:
             return
 
-        actuel       = self._entrees_mdp["actuel"].get()
-        nouveau      = self._entrees_mdp["nouveau"].get()
-        confirmation = self._entrees_mdp["confirmation"].get()
-
-        # Vérifier l'ancien mot de passe
-        if not bcrypt.checkpw(actuel.encode(), utilisateur["mot_de_passe"].encode()):            
-            self._afficher_retour(
-                self.label_retour_mdp,
-                "Mot de passe actuel incorrect.",
-                erreur=True
-            )
-            return
-
-        if len(nouveau) < 6:
-            self._afficher_retour(
-                self.label_retour_mdp,
-                "Le nouveau mot de passe doit contenir au moins 6 caractères.",
-                erreur=True
-            )
-            return
-
-        if nouveau != confirmation:
-            self._afficher_retour(
-                self.label_retour_mdp,
-                "Les mots de passe ne correspondent pas.",
-                erreur=True
-            )
-            return
-
-        nouveau_hash = bcrypt.hashpw(nouveau.encode(), bcrypt.gensalt()).decode()
-        mettre_a_jour_mot_de_passe(utilisateur["id"], nouveau_hash)
-        ajouter_historique(
+        succes, message = modifier_mot_de_passe(
             utilisateur["id"],
-            "modification",
-            "Mot de passe modifié."
+            self._entrees_mdp["actuel"].get(),
+            self._entrees_mdp["nouveau"].get(),
+            self._entrees_mdp["confirmation"].get()
         )
+        if succes:
+            log_modification_mot_de_passe(utilisateur["id"])
+            self.controleur.utilisateur_courant = obtenir_utilisateur_par_id(utilisateur["id"])
+            for entree in self._entrees_mdp.values():
+                entree.delete(0, "end")
 
-        # Vider les champs
-        for entree in self._entrees_mdp.values():
-            entree.delete(0, "end")
-
-        self._afficher_retour(
-            self.label_retour_mdp,
-            "✓ Mot de passe mis à jour avec succès."
-        )
+        self._afficher_retour(self.label_retour_mdp, message, erreur=not succes)
 
     # ────────────────────────────────────────────────────────────
     # SECTION 5 — STATISTIQUES
@@ -507,27 +453,9 @@ class ProfileView(tk.Frame):
         Retourne :
             None
         """
-        import sqlite3 as _sqlite3
-        from db import obtenir_connexion, supprimer_capture
-
-        # Supprimer toutes les captures (et leurs données liées)
-        captures = list(obtenir_captures_utilisateur(utilisateur["id"]))
-        for capture in captures:
-            supprimer_capture(capture["id"])
-
-        # Supprimer l'historique et l'utilisateur
-        conn = obtenir_connexion()
-        cur  = conn.cursor()
-        cur.execute(
-            "DELETE FROM historique WHERE utilisateur_id = ?",
-            (utilisateur["id"],)
-        )
-        cur.execute(
-            "DELETE FROM utilisateurs WHERE id = ?",
-            (utilisateur["id"],)
-        )
-        conn.commit()
-        conn.close()
+        supprimer_utilisateur(utilisateur["id"])
+        # Plus d'utilisateur : la déconnexion ne doit rien journaliser
+        self.controleur.utilisateur_courant = None
 
         messagebox.showinfo(
             "Compte supprimé",

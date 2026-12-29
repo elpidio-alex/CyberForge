@@ -18,6 +18,7 @@
 import tkinter as tk
 from PIL import Image, ImageTk          # Affichage du logo PNG
 
+from config import BASE_DIR
 from gui.theme import (
     theme,
     POLICE_TITRE,
@@ -148,7 +149,7 @@ class LoginView(tk.Frame):
         # ─── Logo PNG ──────────────────────────────────────────
         try:
             # Charger et redimensionner le logo depuis le dossier assets/
-            img = Image.open("assets/logo.png").resize(
+            img = Image.open(BASE_DIR / "assets" / "logo.png").resize(
                 TAILLE_LOGO, Image.LANCZOS
             )
             self._image_logo = ImageTk.PhotoImage(img)
@@ -360,7 +361,7 @@ class LoginView(tk.Frame):
             None
         """
         self.champs["nom"] = self._creer_champ_texte(
-            self.cadre_formulaire, "Nom d'utilisateur"
+            self.cadre_formulaire, "Nom"
         )
         self.champs["prenom"] = self._creer_champ_texte(
             self.cadre_formulaire, "Prénom"

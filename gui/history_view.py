@@ -20,6 +20,7 @@ from tkinter import ttk
 
 from gui.theme import (
     theme,
+    activer_molette,
     POLICE_TITRE,
     POLICE_SOUS_TITRE,
     POLICE_TEXTE,
@@ -46,8 +47,8 @@ from db import obtenir_historique
 COULEURS_ACTION = {
     "import":      COULEUR_INFO,
     "suppression": COULEUR_DANGER,
+    "deconnexion": COULEUR_AVERTISSEMENT,  # avant « connexion », qu'il contient
     "connexion":   COULEUR_SUCCES,
-    "déconnexion": COULEUR_AVERTISSEMENT,
     "inscription": COULEUR_SUCCES,
     "modification":COULEUR_AVERTISSEMENT,
 }
@@ -249,12 +250,7 @@ class HistoryView(tk.Frame):
             )
         )
 
-        self.canvas_liste.bind_all(
-            "<MouseWheel>",
-            lambda e: self.canvas_liste.yview_scroll(
-                int(-1 * (e.delta / 120)), "units"
-            )
-        )
+        activer_molette(self.canvas_liste)
 
     # ────────────────────────────────────────────────────────────
     # SECTION 6 — CHARGEMENT ET AFFICHAGE

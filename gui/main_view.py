@@ -133,6 +133,10 @@ class MainView(tk.Frame):
             None
         """
         self.nom_sous_vue_active = nom_sous_vue
+        # Garder la barre latérale en phase : sinon le lien surligné est
+        # faux et ne répond plus au clic
+        self.sidebar.sous_vue_active = nom_sous_vue
+        self.sidebar._mettre_a_jour_surlignage()
         self._afficher_sous_vue(nom_sous_vue)
 
     def _afficher_sous_vue(self, nom_sous_vue):

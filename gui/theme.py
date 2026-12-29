@@ -16,6 +16,10 @@
 ════════════════════════════════════════════════════════════════
 """
 
+import tkinter as tk
+
+from config import CONFIG
+
 # ════════════════════════════════════════════════════════════════
 # SECTION 1 — COULEURS DE MARQUE (identiques dans les deux thèmes)
 # ════════════════════════════════════════════════════════════════
@@ -276,8 +280,8 @@ class GestionnaireTheme:
 # ════════════════════════════════════════════════════════════════
 
 # Instance unique du gestionnaire de thème, importée par toutes les
-# vues de l'application. Démarre en mode clair par défaut.
-theme = GestionnaireTheme(mode_initial="clair")
+# vues de l'application. Le mode de départ vient de config.json.
+theme = GestionnaireTheme(mode_initial=CONFIG["theme"]["default"])
 
 
 # ════════════════════════════════════════════════════════════════
@@ -351,3 +355,23 @@ def configurer_style_ttk(style):
         borderwidth=0,
         thickness=10
     )
+
+
+def activer_molette(canvas):
+    """
+    Fait défiler un Canvas à la molette tant qu'il est affiché.
+    bind_all survit à la vue : il faut le retirer à sa destruction,
+    sinon chaque coup de molette provoque une erreur.
+    """
+    def defiler(evenement):
+        if canvas.winfo_ismapped():
+            canvas.yview_scroll(int(-1 * (evenement.delta / 120)), "units")
+
+    def retirer(_evenement):
+        try:
+            canvas.unbind_all("<MouseWheel>")
+        except tk.TclError:
+            pass  # application en cours de fermeture
+
+    canvas.bind_all("<MouseWheel>", defiler)
+    canvas.bind("<Destroy>", retirer)

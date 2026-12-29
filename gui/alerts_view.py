@@ -20,6 +20,7 @@ from tkinter import ttk
 
 from gui.theme import (
     theme,
+    activer_molette,
     POLICE_TITRE,
     POLICE_SOUS_TITRE,
     POLICE_TEXTE,
@@ -276,12 +277,7 @@ class AlertsView(tk.Frame):
         )
 
         # Scroll à la molette
-        self.canvas_liste.bind_all(
-            "<MouseWheel>",
-            lambda e: self.canvas_liste.yview_scroll(
-                int(-1 * (e.delta / 120)), "units"
-            )
-        )
+        activer_molette(self.canvas_liste)
 
     # ────────────────────────────────────────────────────────────
     # SECTION 7 — CHARGEMENT ET AFFICHAGE DES ALERTES

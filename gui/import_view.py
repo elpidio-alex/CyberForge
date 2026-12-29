@@ -38,7 +38,7 @@ from gui.theme import (
 
 from parser import parser_fichier, calculer_flux, preparer_paquets_bd, preparer_flux_bd
 from ids import analyser_capture, preparer_alertes_bd
-from db import creer_capture, inserer_paquets, inserer_flux, inserer_alertes, mettre_a_jour_stats_capture
+from db import creer_capture, supprimer_capture, inserer_paquets, inserer_flux, inserer_alertes, mettre_a_jour_stats_capture
 from history_log import log_import_capture
 
 
@@ -278,41 +278,57 @@ class ImportView(tk.Frame):
         thread = threading.Thread(target=self._traiter_import, daemon=True)
         thread.start()
 
+    def _planifier(self, fonction, *arguments):
+        """
+        Demande au thread principal d'exécuter une mise à jour. Si
+        l'utilisateur a quitté la vue entre-temps, elle est ignorée et
+        l'import continue.
+        """
+        def executer():
+            if self.winfo_exists():
+                fonction(*arguments)
+
+        try:
+            self.controleur.after(0, executer)
+        except (RuntimeError, tk.TclError):
+            pass  # application fermée
+
     def _traiter_import(self):
         """
         Exécute le pipeline complet d'import dans un thread séparé :
         parsing, calcul des flux, analyse IDS, insertion en base.
         Chaque mise à jour de l'interface est replanifiée sur le
-        thread principal via self.after() (Tkinter n'est pas
+        thread principal via _planifier() (Tkinter n'est pas
         thread-safe).
 
         Retourne :
             None
         """
+        capture_id = None
         try:
             # ─── 1. Parsing du fichier avec suivi de progression ───
             def callback_progression(index, total):
                 pourcentage = int((index / total) * 70) if total else 0
-                self.after(0, self._mettre_a_jour_progression, pourcentage,
+                self._planifier(self._mettre_a_jour_progression, pourcentage,
                            f"Parsing des paquets... ({index}/{total})")
 
             paquets = parser_fichier(self.chemin_fichier, callback_progression)
 
             if not paquets:
-                self.after(0, self._afficher_erreur_import,
+                self._planifier(self._afficher_erreur_import,
                            "Aucun paquet valide n'a pu être extrait de ce fichier.")
                 return
 
             # ─── 2. Calcul des flux ───
-            self.after(0, self._mettre_a_jour_progression, 75, "Calcul des flux réseau...")
+            self._planifier(self._mettre_a_jour_progression, 75, "Calcul des flux réseau...")
             flux_list = calculer_flux(paquets)
 
             # ─── 3. Analyse IDS ───
-            self.after(0, self._mettre_a_jour_progression, 85, "Analyse IDS en cours...")
+            self._planifier(self._mettre_a_jour_progression, 85, "Analyse IDS en cours...")
             alertes = analyser_capture(paquets)
 
             # ─── 4. Création de la capture et insertion en base ───
-            self.after(0, self._mettre_a_jour_progression, 90, "Enregistrement en base de données...")
+            self._planifier(self._mettre_a_jour_progression, 90, "Enregistrement en base de données...")
 
             nom_fichier = self.chemin_fichier.split("/")[-1].split("\\")[-1]
             capture_id = creer_capture(self.utilisateur["id"], nom_fichier)
@@ -326,16 +342,19 @@ class ImportView(tk.Frame):
             # ─── 5. Journalisation ───
             log_import_capture(self.utilisateur["id"], nom_fichier, len(paquets))
 
-            self.after(0, self._mettre_a_jour_progression, 100, "Analyse terminée.")
+            self._planifier(self._mettre_a_jour_progression, 100, "Analyse terminée.")
 
             # ─── 6. Finalisation sur le thread principal ───
-            self.after(0, self._finaliser_import, capture_id, nom_fichier,
+            self._planifier(self._finaliser_import, capture_id, nom_fichier,
                       len(paquets), len(flux_list), alertes)
 
         except FileNotFoundError as e:
-            self.after(0, self._afficher_erreur_import, str(e))
+            self._planifier(self._afficher_erreur_import, str(e))
         except Exception as e:
-            self.after(0, self._afficher_erreur_import,
+            if capture_id is not None:
+                # Ne pas laisser une capture à moitié enregistrée
+                supprimer_capture(capture_id)
+            self._planifier(self._afficher_erreur_import,
                        f"Erreur inattendue lors de l'analyse : {e}")
 
     def _mettre_a_jour_progression(self, pourcentage, message):
@@ -482,8 +501,6 @@ class ImportView(tk.Frame):
         """
         main_view = self.master.master  # zone_contenu.master = MainView
         main_view.naviguer_vers("alerts")
-        main_view.sidebar.sous_vue_active = "alerts"
-        main_view.sidebar._mettre_a_jour_surlignage()
 
     # ────────────────────────────────────────────────────────────
     # SECTION 6 — GESTION DES ERREURS
