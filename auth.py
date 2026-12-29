@@ -14,6 +14,9 @@
 ════════════════════════════════════════════════════════════════
 """
 
+import re
+import sqlite3
+
 import bcrypt  # Bibliothèque de hachage sécurisé des mots de passe
 
 # Import des fonctions de base de données nécessaires
@@ -22,8 +25,28 @@ from db import (
     obtenir_utilisateur_par_email,
     mettre_a_jour_utilisateur,
     mettre_a_jour_mot_de_passe,
-    obtenir_connexion
+    obtenir_utilisateur_par_id
 )
+
+FORMAT_EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
+LONGUEUR_MIN_MDP = 6
+
+
+def _erreur_mot_de_passe(mot_de_passe):
+    """Retourne un message si le mot de passe est refusé, sinon None."""
+    if len(mot_de_passe) < LONGUEUR_MIN_MDP:
+        return f"Le mot de passe doit contenir au moins {LONGUEUR_MIN_MDP} caractères."
+    if len(mot_de_passe.encode("utf-8")) > 72:
+        # Limite de bcrypt : au-delà, la fin serait ignorée ou refusée
+        return "Le mot de passe est trop long (72 octets maximum)."
+    return None
+
+
+def _mot_de_passe_correct(mot_de_passe, hash_stocke):
+    try:
+        return bcrypt.checkpw(mot_de_passe.encode("utf-8"), hash_stocke.encode("utf-8"))
+    except ValueError:
+        return False  # hash corrompu ou saisie trop longue pour bcrypt
 
 
 # ════════════════════════════════════════════════════════════════
@@ -44,6 +67,10 @@ def inscrire_utilisateur(nom, prenom, email, mot_de_passe):
         (True,  "OK")              si l'inscription réussit
         (False, "message erreur")  si une validation échoue
     """
+    email = email.strip().lower()  # Email toujours en minuscules
+    if not FORMAT_EMAIL.fullmatch(email):
+        return False, "Adresse email invalide."
+
     # Vérifier qu'aucun compte n'existe déjà avec cet email
     if obtenir_utilisateur_par_email(email):
         return False, "Un compte avec cet email existe déjà."
@@ -52,21 +79,19 @@ def inscrire_utilisateur(nom, prenom, email, mot_de_passe):
     if not nom.strip() or not prenom.strip():
         return False, "Le nom et le prénom sont obligatoires."
 
-    # Le mot de passe doit avoir au moins 6 caractères
-    if len(mot_de_passe) < 6:
-        return False, "Le mot de passe doit contenir au moins 6 caractères."
+    erreur = _erreur_mot_de_passe(mot_de_passe)
+    if erreur:
+        return False, erreur
 
     # Hacher le mot de passe avec bcrypt avant stockage
     # bcrypt.gensalt() génère un sel aléatoire pour renforcer la sécurité
     hash_mdp = bcrypt.hashpw(mot_de_passe.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
 
     # Insérer l'utilisateur en base avec les données nettoyées
-    creer_utilisateur(
-        nom.strip(),
-        prenom.strip(),
-        email.strip().lower(),  # Email toujours en minuscules
-        hash_mdp
-    )
+    try:
+        creer_utilisateur(nom.strip(), prenom.strip(), email, hash_mdp)
+    except sqlite3.IntegrityError:
+        return False, "Un compte avec cet email existe déjà."
 
     return True, "Compte créé avec succès."
 
@@ -94,14 +119,10 @@ def connecter_utilisateur(email, mot_de_passe):
     # Rechercher l'utilisateur par email en base
     user = obtenir_utilisateur_par_email(email.strip().lower())
 
-    # Si aucun compte trouvé avec cet email
-    if not user:
-        return False, "Aucun compte trouvé avec cet email."
-
-    # Comparer le mot de passe saisi avec le hash stocké en base
-    # bcrypt.checkpw() gère la comparaison sécurisée
-    if not bcrypt.checkpw(mot_de_passe.encode("utf-8"), user["mot_de_passe"].encode("utf-8")):
-        return False, "Mot de passe incorrect."
+    # Même message dans les deux cas, pour ne pas révéler quels emails
+    # possèdent un compte
+    if not user or not _mot_de_passe_correct(mot_de_passe, user["mot_de_passe"]):
+        return False, "Email ou mot de passe incorrect."
 
     # Connexion réussie — retourner l'objet utilisateur complet
     return True, user
@@ -128,6 +149,9 @@ def modifier_profil(user_id, nom, prenom, email):
     # Vérifier qu'aucun champ n'est vide
     if not nom.strip() or not prenom.strip() or not email.strip():
         return False, "Tous les champs sont obligatoires."
+
+    if not FORMAT_EMAIL.fullmatch(email.strip()):
+        return False, "Adresse email invalide."
 
     # Vérifier que le nouvel email n'est pas déjà utilisé par un autre compte
     existant = obtenir_utilisateur_par_email(email.strip().lower())
@@ -171,23 +195,19 @@ def modifier_mot_de_passe(user_id, ancien_mdp, nouveau_mdp, confirmation):
     if nouveau_mdp != confirmation:
         return False, "Le nouveau mot de passe et la confirmation ne correspondent pas."
 
-    # Le nouveau mot de passe doit respecter la longueur minimale
-    if len(nouveau_mdp) < 6:
-        return False, "Le nouveau mot de passe doit contenir au moins 6 caractères."
+    erreur = _erreur_mot_de_passe(nouveau_mdp)
+    if erreur:
+        return False, erreur
 
     # Récupérer le hash du mot de passe actuel depuis la base
-    conn = obtenir_connexion()
-    cur = conn.cursor()
-    cur.execute("SELECT mot_de_passe FROM utilisateurs WHERE id = ?", (user_id,))
-    row = cur.fetchone()
-    conn.close()
+    row = obtenir_utilisateur_par_id(user_id)
 
     # Cas improbable mais à gérer : utilisateur introuvable
     if not row:
         return False, "Utilisateur introuvable."
 
     # Vérifier que l'ancien mot de passe saisi correspond au hash en base
-    if not bcrypt.checkpw(ancien_mdp.encode("utf-8"), row["mot_de_passe"].encode("utf-8")):
+    if not _mot_de_passe_correct(ancien_mdp, row["mot_de_passe"]):
         return False, "Ancien mot de passe incorrect."
 
     # Hacher le nouveau mot de passe avant stockage
