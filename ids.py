@@ -23,17 +23,16 @@
 ════════════════════════════════════════════════════════════════
 """
 
-import json                          # Lecture de la configuration
 from datetime import datetime        # Timestamp des alertes
 from collections import defaultdict  # Agrégation par IP
 
 
 # Chargement de la configuration (seuils IDS)
-with open("config.json", "r") as f:
-    CONFIG = json.load(f)
+from config import CONFIG
 
 # Extraction des seuils et listes depuis config.json
 SEUIL_PAQUETS_PAR_IP   = CONFIG["ids"]["seuil_paquets_par_ip"]
+FENETRE_FLOOD_SECONDES = CONFIG["ids"].get("fenetre_flood_secondes", 10)
 SEUIL_PORTS_SCANNES    = CONFIG["ids"]["seuil_ports_scannes"]
 SEUIL_TAILLE_PAQUET    = CONFIG["ids"]["seuil_taille_paquet"]
 PROTOCOLES_SUSPECTS    = set(CONFIG["ids"]["protocoles_suspects"])
@@ -50,6 +49,42 @@ TYPE_SCAN_PORTS        = "SCAN_PORTS"
 TYPE_PAQUET_VOLUMINEUX = "PAQUET_VOLUMINEUX"
 TYPE_PROTOCOLE_SUSPECT = "PROTOCOLE_SUSPECT"
 TYPE_PORT_SENSIBLE     = "ACCES_PORT_SENSIBLE"
+
+
+def _est_ouverture(paquet):
+    """
+    True si le paquet ouvre (ou sonde) une connexion, False si c'est une
+    réponse ou un échange en cours. Sans cette distinction, un serveur
+    qui répond sur des ports éphémères passerait pour un scanner, et une
+    seule session SSH pour une attaque par force brute.
+    """
+    drapeaux = paquet.get("drapeaux")
+    if drapeaux is not None:
+        # SYN, mais aussi scans furtifs FIN / NULL / Xmas
+        return not drapeaux & {"ACK", "RST"}
+    if paquet.get("protocole") == "TCP" and paquet.get("info"):
+        return "[" not in paquet["info"]
+    # Sans drapeaux (UDP) : une réponse vient d'un port de service
+    port_src, port_dst = paquet.get("port_src"), paquet.get("port_dst")
+    return not (port_src is not None and port_dst is not None
+                and port_src < 1024 <= port_dst)
+
+
+def _max_paquets_par_fenetre(horodatages):
+    """
+    Plus grand nombre de paquets observés sur FENETRE_FLOOD_SECONDES.
+    Si les horodatages ne sont pas des secondes, retourne le total.
+    """
+    try:
+        temps = sorted(float(t) for t in horodatages)
+    except (TypeError, ValueError):
+        return len(horodatages)
+    debut = maximum = 0
+    for fin, instant in enumerate(temps):
+        while instant - temps[debut] > FENETRE_FLOOD_SECONDES:
+            debut += 1
+        maximum = max(maximum, fin - debut + 1)
+    return maximum
 
 
 # ════════════════════════════════════════════════════════════════
@@ -103,17 +138,19 @@ def detecter_flood(paquets):
         list[dict] : Liste d'alertes de type FLOOD_DOS
     """
     # Compter le nombre de paquets envoyés par chaque IP source
-    compteur_par_ip = defaultdict(int)
+    # sur une fenêtre glissante : une longue capture normale n'est pas un flood
+    temps_par_ip = defaultdict(list)
 
     for paquet in paquets:
         ip_src = paquet.get("ip_src")
         if ip_src:
-            compteur_par_ip[ip_src] += 1
+            temps_par_ip[ip_src].append(paquet.get("timestamp"))
 
     alertes = []  # Liste des alertes détectées pour cette règle
 
     # Vérifier chaque IP par rapport au seuil configuré
-    for ip_src, nb_paquets in compteur_par_ip.items():
+    for ip_src, horodatages in temps_par_ip.items():
+        nb_paquets = _max_paquets_par_fenetre(horodatages)
         if nb_paquets > SEUIL_PAQUETS_PAR_IP:
             # Déterminer la criticité selon l'ampleur du dépassement
             # Plus le dépassement est important, plus la criticité augmente
@@ -131,7 +168,8 @@ def detecter_flood(paquets):
                 "ip_dst"      : None,  # Pas de destination unique (flood global)
                 "description" : (
                     f"Volume anormal détecté : {nb_paquets} paquets envoyés "
-                    f"par {ip_src} (seuil : {SEUIL_PAQUETS_PAR_IP}). "
+                    f"par {ip_src} en {FENETRE_FLOOD_SECONDES} s "
+                    f"(seuil : {SEUIL_PAQUETS_PAR_IP}). "
                     f"Possible attaque DoS ou flood."
                 ),
                 "timestamp"   : datetime.now().isoformat()
@@ -166,7 +204,7 @@ def detecter_scan_ports(paquets):
         port_dst = paquet.get("port_dst")
 
         # On ne peut détecter un scan que si les deux IPs et le port sont connus
-        if ip_src and ip_dst and port_dst is not None:
+        if ip_src and ip_dst and port_dst is not None and _est_ouverture(paquet):
             ports_par_couple[(ip_src, ip_dst)].add(port_dst)
 
     alertes = []  # Liste des alertes détectées pour cette règle
@@ -214,27 +252,35 @@ def detecter_paquets_volumineux(paquets):
 
     Retourne :
         list[dict] : Liste d'alertes de type PAQUET_VOLUMINEUX
-                     (une alerte par paquet suspect)
+                     (une alerte par couple source / destination)
     """
-    alertes = []  # Liste des alertes détectées pour cette règle
+    # Regrouper par conversation : une alerte par paquet rendrait la vue
+    # Alertes inutilisable sur un simple transfert de fichier
+    tailles_par_couple = defaultdict(list)
 
     for paquet in paquets:
         taille = paquet.get("taille") or 0
 
         # Vérifier si la taille dépasse le seuil configuré
         if taille > SEUIL_TAILLE_PAQUET:
-            alertes.append({
-                "type_alerte" : TYPE_PAQUET_VOLUMINEUX,
-                "criticite"   : CRITICITE_FAIBLE,  # Rarement critique seul
-                "ip_src"      : paquet.get("ip_src"),
-                "ip_dst"      : paquet.get("ip_dst"),
-                "description" : (
-                    f"Paquet volumineux détecté : {taille} octets "
-                    f"(seuil : {SEUIL_TAILLE_PAQUET}) entre "
-                    f"{paquet.get('ip_src')} et {paquet.get('ip_dst')}."
-                ),
-                "timestamp"   : datetime.now().isoformat()
-            })
+            couple = (paquet.get("ip_src"), paquet.get("ip_dst"))
+            tailles_par_couple[couple].append(taille)
+
+    alertes = []  # Liste des alertes détectées pour cette règle
+
+    for (ip_src, ip_dst), tailles in tailles_par_couple.items():
+        alertes.append({
+            "type_alerte" : TYPE_PAQUET_VOLUMINEUX,
+            "criticite"   : CRITICITE_FAIBLE,  # Rarement critique seul
+            "ip_src"      : ip_src,
+            "ip_dst"      : ip_dst,
+            "description" : (
+                f"{len(tailles)} paquet(s) volumineux entre {ip_src} et "
+                f"{ip_dst}, jusqu'à {max(tailles)} octets "
+                f"(seuil : {SEUIL_TAILLE_PAQUET})."
+            ),
+            "timestamp"   : datetime.now().isoformat()
+        })
 
     return alertes
 
@@ -322,7 +368,7 @@ def detecter_ports_sensibles(paquets):
         port_dst = paquet.get("port_dst")
 
         # Ne traiter que les paquets ciblant un port sensible connu
-        if ip_src and ip_dst and port_dst in PORTS_SENSIBLES:
+        if ip_src and ip_dst and port_dst in PORTS_SENSIBLES and _est_ouverture(paquet):
             tentatives[(ip_src, ip_dst, port_dst)] += 1
 
     alertes = []  # Liste des alertes détectées pour cette règle

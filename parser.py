@@ -21,17 +21,29 @@
 """
 
 import re                  # Expressions régulières pour extraire les IPs et ports
-import json                # Lecture de la configuration
+import socket              # Résolution des noms de services (https → 443)
+from functools import lru_cache
 from collections import defaultdict  # Pour agréger les flux facilement
 
 
-# Chargement de la configuration (encodage, max paquets)
-with open("config.json", "r") as f:
-    CONFIG = json.load(f)
+# Configuration (encodage, max paquets)
+from config import CONFIG
 
 # Paramètres de parsing issus de la config
 ENCODAGE   = CONFIG["parser"]["encodage"]
 MAX_PAQUETS = CONFIG["parser"]["max_paquets"]
+
+# Wireshark affiche les ports dans la colonne Info, jamais dans les
+# adresses : « 40000 → 22 [SYN] Seq=0 ». La flèche devient « > » ou un
+# caractère de remplacement selon la version et l'encodage de l'export.
+RE_PORTS = re.compile(
+    r"^(?:\[[^\]]*\]\s*)*"              # préfixes : [TCP Retransmission]
+    r"([\w.-]*\w)\s*(?:→|->|>|\ufffd+)\s*(\w[\w.-]*)"
+    r"(?:\s+\[([^\]]*)\])?"            # drapeaux TCP : [SYN, ACK]
+    r"(?=\s|$)"
+)
+RE_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+RE_HEURE = re.compile(r"\d+[.,:][\d.,:]*")
 
 
 # ════════════════════════════════════════════════════════════════
@@ -76,6 +88,7 @@ def parser_fichier(chemin_fichier, callback_progression=None):
     lignes_valides = lignes_valides[:MAX_PAQUETS]
 
     total = len(lignes_valides)  # Nombre total de paquets à parser
+    pas = max(1, total // 100)
 
     for index, ligne in enumerate(lignes_valides):
         # Parser chaque ligne individuellement
@@ -84,8 +97,9 @@ def parser_fichier(chemin_fichier, callback_progression=None):
         if paquet:
             paquets.append(paquet)
 
-        # Appeler le callback de progression si fourni
-        if callback_progression:
+        # Appeler le callback de progression si fourni, au plus une
+        # fois par pourcent pour ne pas saturer l'interface
+        if callback_progression and ((index + 1) % pas == 0 or index + 1 == total):
             callback_progression(index + 1, total)
 
     return paquets
@@ -132,6 +146,16 @@ def _parser_ligne(ligne):
         # Format : No. | Time | Source | Destination | Protocol | Length | Info
         parties = ligne.strip().split(None, 6)
 
+        # Horodatage « 2026-07-14 10:00:00.1 » : deux mots pour une colonne
+        if len(parties) > 2 and RE_DATE.fullmatch(parties[1]):
+            parties = ligne.strip().split(None, 7)
+            parties[1:3] = [f"{parties[1]} {parties[2]}"]
+
+        # Les exports complets contiennent aussi des lignes hexadécimales
+        # (« 0000  ff ff ff ... ») : elles n'ont pas d'horodatage
+        if not RE_HEURE.fullmatch(parties[1].split()[-1]):
+            return None
+
         # Une ligne valide doit avoir au moins 6 colonnes
         if len(parties) < 6:
             return None
@@ -148,6 +172,9 @@ def _parser_ligne(ligne):
         # Extraire les IPs et ports depuis les champs source/destination
         ip_src, port_src = _extraire_ip_port(source)
         ip_dst, port_dst = _extraire_ip_port(dest)
+        port_src_info, port_dst_info, drapeaux = _extraire_ports_info(info, protocole)
+        if port_src is None and port_dst is None:
+            port_src, port_dst = port_src_info, port_dst_info
 
         # Construire le dictionnaire du paquet
         return {
@@ -159,12 +186,45 @@ def _parser_ligne(ligne):
             "port_src"  : port_src,
             "port_dst"  : port_dst,
             "taille"    : taille,
-            "info"      : info.strip()
+            "info"      : info.strip(),
+            "drapeaux"  : drapeaux
         }
 
     except Exception:
         # Si une ligne ne peut pas être parsée, on l'ignore silencieusement
         return None
+
+
+@lru_cache(maxsize=None)
+def _numero_port(texte, protocole):
+    """Convertit « 443 » ou « https » en numéro de port, sinon None."""
+    if texte.isdigit():
+        port = int(texte)
+        return port if port <= 65535 else None
+    try:
+        return socket.getservbyname(texte, "udp" if protocole == "UDP" else "tcp")
+    except OSError:
+        return None
+
+
+def _extraire_ports_info(info, protocole):
+    """
+    Extrait les ports et drapeaux TCP depuis la colonne Info.
+
+    Retourne :
+        tuple(int|None, int|None, set|None) : port source, port
+            destination, drapeaux (None si la ligne n'en affiche pas)
+    """
+    correspondance = RE_PORTS.match(info.strip())
+    if not correspondance:
+        return None, None, None
+    port_src = _numero_port(correspondance.group(1), protocole)
+    port_dst = _numero_port(correspondance.group(2), protocole)
+    if port_src is None or port_dst is None:
+        return None, None, None  # « A > B » dans un autre contexte
+    texte = correspondance.group(3)
+    drapeaux = None if texte is None else {d.strip().upper() for d in texte.split(",")}
+    return port_src, port_dst, drapeaux
 
 
 def _extraire_ip_port(adresse):
@@ -179,17 +239,17 @@ def _extraire_ip_port(adresse):
         tuple(str, int|None) : (ip, port) — port est None si absent
     """
     # Cas IPv6 avec port : [::1]:443
-    match_ipv6 = re.match(r'\[(.+)\]:(\d+)', adresse)
+    match_ipv6 = re.fullmatch(r'\[(.+)\]:(\d+)', adresse)
     if match_ipv6:
         return match_ipv6.group(1), int(match_ipv6.group(2))
 
     # Cas IPv4 avec port : 192.168.1.1:443
-    match_ipv4_port = re.match(r'(\d+\.\d+\.\d+\.\d+):(\d+)', adresse)
+    match_ipv4_port = re.fullmatch(r'(\d+\.\d+\.\d+\.\d+):(\d+)', adresse)
     if match_ipv4_port:
         return match_ipv4_port.group(1), int(match_ipv4_port.group(2))
 
     # Cas IPv4 sans port : 192.168.1.1
-    match_ipv4 = re.match(r'(\d+\.\d+\.\d+\.\d+)', adresse)
+    match_ipv4 = re.fullmatch(r'(\d+\.\d+\.\d+\.\d+)', adresse)
     if match_ipv4:
         return match_ipv4.group(1), None
 
